@@ -1,6 +1,18 @@
 require "test_helper"
 
 class MessagesHelperTest < ActionView::TestCase
+  test "plain text presentation is reused by content rather than database epoch" do
+    view.controller.stubs(:perform_caching).returns(true)
+    FragmentCache.store.clear
+    message = Message.create! room: rooms(:pets), body: "A reusable <strong>safe</strong> body", creator: users(:jason)
+    first = view.message_presentation(message)
+    assert_includes first, "A reusable <strong>safe</strong> body"
+    ContentFilters::TextMessagePresentationFilters.expects(:apply).never
+    assert_equal first, view.message_presentation(message)
+  ensure
+    FragmentCache.store.clear
+  end
+
   test "message_presentation neutralizes unsafe URI schemes in links" do
     message = Message.create! room: rooms(:pets), body: '<div><a href="javascript:alert(1)">x</a></div>', client_message_id: "0015", creator: users(:jason)
 
@@ -101,6 +113,22 @@ class MessagesHelperTest < ActionView::TestCase
 
     assert_match %r{<video[^>]+src="[^"]*alpha-centuri\.mov"}, presentation
     assert_no_match %r{poster=|/representations/}, presentation
+  end
+
+  test "message_presentation links a file whose page was drawn but whose thumbnail wasn't made" do
+    blob = ActiveStorage::Blob.create_and_upload! \
+      io: file_fixture("moon.jpg").open, filename: "moon.pdf", content_type: "application/pdf", identify: false
+    skip "needs a PDF previewer, Poppler or MuPDF" unless blob.previewable?
+
+    message = rooms(:pets).messages.create! creator: users(:jason), client_message_id: "0015", attachment: blob
+    # The page without its variant, as a thumbnail that failed to resize leaves it
+    blob.preview_image.attach io: file_fixture("moon.jpg").open, filename: "page.jpg", content_type: "image/jpeg"
+    assert message.reload.attachment.representation(:thumb).processed?
+
+    presentation = view.message_presentation(message)
+
+    assert_no_match %r{/representations/}, presentation
+    assert_match %r{<span>moon\.pdf</span>}, presentation
   end
 
   test "message_presentation shows an image in the rich text as a file, rather than making its preview on view" do

@@ -20,6 +20,12 @@ class Sessions::TransfersControllerTest < ActionDispatch::IntegrationTest
     assert parsed_cookies.signed[:session_token]
   end
 
+  test "the link's token is filtered from the logged parameters" do
+    put session_transfer_url(users(:david).transfer_id)
+
+    assert_equal "[FILTERED]", request.filtered_parameters["token"]
+  end
+
   test "update rejects a link made before the password changed" do
     user = users(:david)
     transfer_id = user.transfer_id
@@ -36,6 +42,21 @@ class Sessions::TransfersControllerTest < ActionDispatch::IntegrationTest
     transfer_id = user.transfer_id
     stale = User.find(user.id)
     User.find(user.id).update!(password: "a new secret123456")
+    User.stubs(:find_by_transfer_id).with(transfer_id).returns(stale)
+
+    assert_no_difference -> { Session.count } do
+      put session_transfer_url(transfer_id)
+    end
+
+    assert_response :bad_request
+    assert_nil parsed_cookies.signed[:session_token]
+  end
+
+  test "update is refused when the user is banned after the link was checked" do
+    user = users(:kevin)
+    transfer_id = user.transfer_id
+    stale = User.find(user.id)
+    User.find(user.id).ban
     User.stubs(:find_by_transfer_id).with(transfer_id).returns(stale)
 
     assert_no_difference -> { Session.count } do

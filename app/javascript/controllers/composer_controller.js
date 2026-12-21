@@ -1,15 +1,20 @@
 import { Controller } from "@hotwired/stimulus"
+import { post } from "@rails/request.js"
 import FileUploader from "models/file_uploader"
-import { onNextEventLoopTick, nextFrame } from "helpers/timing_helpers"
+import { onNextEventLoopTick, nextFrame, delay } from "helpers/timing_helpers"
 import { escapeHTML } from "helpers/string_helpers"
+
+const PREVIOUS_MESSAGE_TIMEOUT = 10_000
 
 export default class extends Controller {
   static classes = ["toolbar"]
-  static targets = [ "clientid", "fields", "fileList", "text" ]
-  static values = { roomId: Number }
-  static outlets = [ "messages" ]
+  static targets = [ "audioFileTemplate", "clientid", "fields", "fileList", "text" ]
+  static values = { roomId: Number, maxAttachmentSize: Number, maxAttachmentSizeLabel: String }
+  static outlets = [ "audio-recorder", "messages" ]
 
   #files = []
+  #fileUrls = []
+  #sending = Promise.resolve()
 
   connect() {
     this.#restoreDraft()
@@ -27,20 +32,15 @@ export default class extends Controller {
     }
   }
 
-  submit(event) {
+  async submit(event) {
     event.preventDefault()
+    await this.#finishRecording()
 
     if (!this.fieldsTarget.disabled) {
       this.#submitFiles()
       this.#submitMessage()
       this.collapseToolbar()
       this.textTarget.focus()
-    }
-  }
-
-  submitEnd(event) {
-    if (!event.detail.success) {
-      this.messagesOutlet.failPendingMessage(this.clientidTarget.value)
     }
   }
 
@@ -134,17 +134,52 @@ export default class extends Controller {
     return 'ontouchstart' in window || navigator.maxTouchPoints > 0 || navigator.msMaxTouchPoints > 0;
   }
 
+  async #finishRecording() {
+    if (this.hasAudioRecorderOutlet) {
+      await this.audioRecorderOutlet.stop()
+    }
+  }
+
   async #submitMessage() {
     if (this.#validInput()) {
       const clientMessageId = this.#generateClientId()
+      const messages = this.messagesOutlet
 
-      await this.messagesOutlet.insertPendingMessage(clientMessageId, this.textTarget)
+      await messages.insertPendingMessage(clientMessageId, this.textTarget)
       await nextFrame()
 
       this.clientidTarget.value = clientMessageId
-      this.element.requestSubmit()
+      const body = new FormData(this.element)
       this.#reset()
+      this.dispatch("submit")
+
+      this.#send(body, clientMessageId, messages)
     }
+  }
+
+  #send(body, clientMessageId, messages) {
+    const send = () => Promise.race([ this.#post(body, clientMessageId, messages), delay(PREVIOUS_MESSAGE_TIMEOUT) ])
+    this.#sending = this.#sending.then(send, send)
+  }
+
+  async #post(body, clientMessageId, messages) {
+    const response = await post(this.element.action, { body, responseKind: "turbo-stream" }).catch(() => null)
+
+    if (messages.element.isConnected) {
+      if (response?.redirected) {
+        Turbo.visit(response.response.url)
+      } else if (!(response?.ok && response.isTurboStream)) {
+        await this.#failMessage(response, clientMessageId, messages)
+      }
+    }
+  }
+
+  async #failMessage(response, clientMessageId, messages) {
+    if (response?.isTurboStream) {
+      await response.renderTurboStream()
+    }
+
+    messages.failPendingMessage(clientMessageId)
   }
 
   #validInput() {
@@ -159,15 +194,32 @@ export default class extends Controller {
 
     for (const file of files) {
       const clientMessageId = this.#generateClientId()
-      const uploader = new FileUploader(file, this.element.action, clientMessageId, this.#uploadProgress.bind(this))
 
-      const body = this.#pendingUploadProgress(file.name)
-      await this.messagesOutlet.insertPendingMessage(clientMessageId, body)
-
-      const resp = await uploader.upload()
-
-      Turbo.renderStreamMessage(resp)
+      if (this.#tooLarge(file)) {
+        await this.#refuseFile(file, clientMessageId)
+      } else {
+        await this.#uploadFile(file, clientMessageId)
+      }
     }
+  }
+
+  #tooLarge(file) {
+    return this.maxAttachmentSizeValue > 0 && file.size > this.maxAttachmentSizeValue
+  }
+
+  async #refuseFile(file, clientMessageId) {
+    await this.messagesOutlet.insertPendingMessage(clientMessageId, this.#pendingUploadRefusal(file.name))
+    this.messagesOutlet.failPendingMessage(clientMessageId)
+  }
+
+  async #uploadFile(file, clientMessageId) {
+    const uploader = new FileUploader(file, this.element.action, clientMessageId, this.#uploadProgress.bind(this))
+
+    await this.messagesOutlet.insertPendingMessage(clientMessageId, this.#pendingUploadProgress(file.name))
+    await uploader.upload().then(
+      response => Turbo.renderStreamMessage(response),
+      () => this.messagesOutlet.failPendingMessage(clientMessageId)
+    )
   }
 
   #uploadProgress(percent, clientMessageId, file) {
@@ -185,25 +237,67 @@ export default class extends Controller {
   }
 
   #updateFileList() {
+    this.#revokeFileUrls()
     this.#files.sort((a, b) => a.name.localeCompare(b.name))
 
     const fileNodes = this.#files.map((file, index) => {
-      const filename = file.name.split(".").slice(0, -1).join(".")
-      const extension = file.name.split(".").pop()
-
-      const node = document.createElement("button")
-      node.setAttribute("type","button")
-      node.setAttribute("style","gap: 0")
-      node.dataset.action = "composer#fileUnpicked"
-      node.dataset.composerIndexParam = index
-      node.className = "btn btn--plain composer__file txt-normal position-relative unpad flex-column"
-      node.innerHTML = file.type.match(/^image\/.*/) ? `<img role="presentation" class="flex-item-no-shrink composer__file-thumbnail" src="${URL.createObjectURL(file)}">` : `<span class="composer__file-thumbnail composer__file-thumbnail--common colorize--black"></span>`
-      node.innerHTML += `<span class="pad-inline txt-small flex align-center max-width composer__file-caption"><span class="overflow-ellipsis">${escapeHTML(filename)}.</span><span class="flex-item-no-shrink">${escapeHTML(extension)}</span></span>`
-
-      return node
+      if (file.type.startsWith("audio/")) {
+        return this.#audioFileNode(file, index)
+      } else {
+        return this.#fileNode(file, index)
+      }
     })
 
     this.fileListTarget.replaceChildren(...fileNodes)
+  }
+
+  #fileNode(file, index) {
+    const filename = file.name.split(".").slice(0, -1).join(".")
+    const extension = file.name.split(".").pop()
+
+    const node = document.createElement("button")
+    node.setAttribute("type","button")
+    node.setAttribute("style","gap: 0")
+    node.dataset.action = "composer#fileUnpicked"
+    node.dataset.composerIndexParam = index
+    node.className = "btn btn--plain composer__file txt-normal position-relative unpad flex-column"
+    node.innerHTML = file.type.match(/^image\/.*/) ? `<img role="presentation" class="flex-item-no-shrink composer__file-thumbnail" src="${this.#urlFor(file)}">` : `<span class="composer__file-thumbnail composer__file-thumbnail--common colorize--black"></span>`
+    node.innerHTML += `<span class="pad-inline txt-small flex align-center max-width composer__file-caption"><span class="overflow-ellipsis">${escapeHTML(filename)}.</span><span class="flex-item-no-shrink">${escapeHTML(extension)}</span></span>`
+
+    return node
+  }
+
+  #audioFileNode(file, index) {
+    const node = this.audioFileTemplateTarget.content.firstElementChild.cloneNode(true)
+    const removeButton = node.querySelector("button")
+
+    node.querySelector(".audio-player").dataset.audioPlayerNameValue = file.name
+    node.querySelector("audio").src = this.#urlFor(file)
+    removeButton.dataset.composerIndexParam = index
+    removeButton.querySelector(".for-screen-reader").textContent = `Remove ${file.name}`
+
+    return node
+  }
+
+  #urlFor(file) {
+    const url = URL.createObjectURL(file)
+    this.#fileUrls.push(url)
+    return url
+  }
+
+  #revokeFileUrls() {
+    for (const url of this.#fileUrls.splice(0)) {
+      URL.revokeObjectURL(url)
+    }
+  }
+
+  #pendingUploadRefusal(filename) {
+    return `
+      <div class="message__pending-upload flex align-center gap">
+        <div class="composer__file-thumbnail composer__file-thumbnail--common colorize--black borderless flex-item-no-shrink"></div>
+        <div>${escapeHTML(filename)} is larger than ${escapeHTML(this.maxAttachmentSizeLabelValue)}</div>
+      </div>
+    `
   }
 
   #pendingUploadProgress(filename, percent=0) {
