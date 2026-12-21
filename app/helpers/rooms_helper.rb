@@ -52,6 +52,20 @@ module RoomsHelper
       id: "composer", class: "margin-block flex-item-grow contain", data: composer_data_options(room), &
   end
 
+  def voice_notes_data(account)
+    if account.settings.voice_notes_enabled?
+      {
+        controller: "audio-recorder",
+        action: "audio-recorder:recorded->composer#dropFiles",
+        audio_recorder_recording_class: "composer--recording",
+        audio_recorder_failed_class: "composer--recording-failed",
+        audio_recorder_filename_value: "Voice note"
+      }
+    else
+      {}
+    end
+  end
+
   def room_display_name(room, for_user: Current.user)
     if room.direct?
       room.users.without(for_user).pluck(:name).to_sentence.presence || for_user&.name
@@ -66,7 +80,10 @@ module RoomsHelper
         controller: "composer drop-target",
         action: composer_data_actions,
         composer_messages_outlet: "#message-area",
-        composer_toolbar_class: "composer--rich-text", composer_room_id_value: room.id
+        composer_audio_recorder_outlet: "#composer [data-controller~='audio-recorder']",
+        composer_toolbar_class: "composer--rich-text", composer_room_id_value: room.id,
+        composer_max_attachment_size_value: Message.max_attachment_size,
+        composer_max_attachment_size_label_value: Message.human_max_attachment_size
       }
     end
 
@@ -77,7 +94,7 @@ module RoomsHelper
         "lexxy:file-accept->composer#preventAttachment refresh-room:online@window->composer#online"
 
       remaining_actions =
-        "typing-notifications#stop paste->composer#pasteFiles turbo:submit-end->composer#submitEnd refresh-room:offline@window->composer#offline"
+        "composer:submit->typing-notifications#stop paste->composer#pasteFiles refresh-room:offline@window->composer#offline"
 
       [ drop_target_actions, drag_and_drop_actions, attachment_actions, remaining_actions ].join(" ")
     end

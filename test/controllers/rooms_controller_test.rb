@@ -15,6 +15,63 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  test "show turns shortcodes in messages and boosts into custom emoji" do
+    message = rooms(:designers).messages.create!(body: "Time to :campfire:", creator: users(:jason), client_message_id: "party-time")
+    message.boosts.create!(content: ":campfire:", booster: users(:david))
+
+    get room_url(rooms(:designers))
+
+    assert_select "##{dom_id(message)} .message__body img.custom-emoji[alt=':campfire:']"
+    assert_select "##{dom_id(message)} .boost img.custom-emoji[alt=':campfire:']"
+  end
+
+  test "show offers the custom emoji prompt only when there are custom emoji" do
+    get room_url(rooms(:designers))
+    assert_select "lexxy-prompt[trigger=':'][src='#{autocompletable_custom_emojis_path}']"
+
+    CustomEmoji.destroy_all
+
+    get room_url(rooms(:designers))
+    assert_select "lexxy-prompt[trigger=':']", count: 0
+  end
+
+  test "show offers voice notes only while they're enabled" do
+    get room_url(users(:david).rooms.last)
+    assert_select "#composer [data-controller='audio-recorder'] button[data-action='audio-recorder#toggle']"
+
+    accounts(:signal).update!(settings: { voice_notes_enabled: false })
+
+    get room_url(users(:david).rooms.last)
+    assert_select "#composer [data-controller='audio-recorder']", count: 0
+    assert_select "#composer button[data-action='audio-recorder#toggle']", count: 0
+  end
+
+  test "show carries the message menu once and each message only its button" do
+    room = rooms(:watercooler)
+    message = room.messages.ordered.last
+    get room_url(room)
+
+    assert_response :success
+    assert_select ".message .message__options-btn", count: room.messages.count
+    assert_select ".message .message__actions-menu", count: 0
+
+    menu = message_menu_for(message)
+    assert_equal 1, menu.css(".message__actions-menu[data-popup-target='menu']").size
+    assert_not_includes menu.to_html, "$messageId$"
+
+    new_boost = menu.at_css("a.message__boost-btn")
+    assert_equal new_message_boost_path(message), new_boost["href"]
+    assert_equal dom_id(message, :new_boost), new_boost["data-turbo-frame"]
+
+    edit = menu.at_css("a.message__edit-btn")
+    assert_equal edit_room_message_path(room, message), edit["href"]
+    assert_equal dom_id(message, :edit), edit["data-turbo-frame"]
+
+    assert menu.at_css("button[title='Reply'][data-action='reply#reply']")
+    assert_nil menu.at_css("[title='Download']")
+    assert_nil menu.at_css("[title='Share']")
+  end
+
   test "show renders notification help for each platform" do
     {
       "Firefox on Android" => "Mozilla/5.0 (Android 14; Mobile; rv:131.0) Gecko/131.0 Firefox/131.0",

@@ -128,6 +128,40 @@ class AccountTest < ActiveSupport::TestCase
     assert account.valid?
   end
 
+  test "voice notes are enabled until turned off" do
+    assert accounts(:signal).settings.voice_notes_enabled?
+
+    accounts(:signal).update!(settings: { "voice_notes_enabled" => "false" })
+    assert_not accounts(:signal).reload.settings.voice_notes_enabled?
+  end
+
+  test "email addresses are verified only when turned on and email is on" do
+    assert_not accounts(:signal).verifies_email_addresses?
+
+    accounts(:signal).update!(settings: { "verify_email_addresses" => "true" })
+    assert accounts(:signal).verifies_email_addresses?
+
+    ActionMailer::Base.perform_deliveries = false
+    assert_not accounts(:signal).verifies_email_addresses?
+  ensure
+    ActionMailer::Base.perform_deliveries = true
+  end
+
+  test "settings from before the upgrade preserve Southwood options and leave verification off" do
+    account = accounts(:signal)
+    account.update_column(:settings, {
+      "restrict_invite_to_administrators" => true,
+      "help_contact_email" => "help@example.com",
+      "minimum_age" => 18
+    })
+    account.reload
+
+    assert account.settings.restrict_invite_to_administrators?
+    assert_equal "help@example.com", account.help_contact.email_address
+    assert_equal 18, account.settings.minimum_age
+    assert_not account.verifies_email_addresses?
+  end
+
   test "logo_variant is a resized variant of a variable logo" do
     accounts(:signal).logo.attach io: file_fixture("moon.jpg").open, filename: "moon.jpg", content_type: "image/jpeg"
 
@@ -142,5 +176,10 @@ class AccountTest < ActiveSupport::TestCase
 
   test "logo_variant is nil without a logo" do
     assert_nil accounts(:signal).logo_variant(:large)
+  end
+
+  test "a logo with more pixels than the limit is rejected" do
+    assert_not accounts(:signal).update(logo: { io: file_fixture("oversized.png").open, filename: "oversized.png", content_type: "image/png" })
+    assert_equal [ "is too large or can't be read" ], accounts(:signal).errors[:logo]
   end
 end
