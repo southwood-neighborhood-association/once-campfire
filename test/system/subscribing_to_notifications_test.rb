@@ -4,12 +4,7 @@ class SubscribingToNotificationsTest < ApplicationSystemTestCase
   setup do
     sign_in "kevin@37signals.com"
     page.driver.browser.execute_cdp "Browser.grantPermissions", permissions: [ "notifications" ], origin: root_url.chomp("/")
-    @scripts = [ fail_like_a_browser_without_a_push_service ]
-  end
-
-  teardown do
-    page.driver.browser.execute_cdp "Browser.resetPermissions"
-    @scripts.each { page.driver.browser.execute_cdp "Page.removeScriptToEvaluateOnNewDocument", identifier: it }
+    fail_like_a_browser_without_a_push_service
   end
 
   test "a browser without a push service explains why notifications can't be turned on" do
@@ -26,7 +21,7 @@ class SubscribingToNotificationsTest < ApplicationSystemTestCase
   end
 
   test "Brave explains how to turn its push service on" do
-    @scripts << add_script("navigator.brave = { isBrave: async () => true }")
+    add_script("navigator.brave = { isBrave: async () => true }")
 
     join_room rooms(:hq)
     click_on "Notification settings for this room"
@@ -39,7 +34,7 @@ class SubscribingToNotificationsTest < ApplicationSystemTestCase
 
   private
     # Headless Chrome subscribes through Google's push service, so fail the way Brave does with it turned off.
-    # The browser is shared with other system tests, so teardown removes this again.
+    # Resetting the browser profile discards both the preload and the permission grant.
     def fail_like_a_browser_without_a_push_service
       add_script <<~JS
         PushManager.prototype.subscribe = async () => {
@@ -49,6 +44,6 @@ class SubscribingToNotificationsTest < ApplicationSystemTestCase
     end
 
     def add_script(source)
-      page.driver.browser.execute_cdp("Page.addScriptToEvaluateOnNewDocument", source: source)["identifier"]
+      page.driver.browser.execute_cdp "Page.addScriptToEvaluateOnNewDocument", source: source
     end
 end

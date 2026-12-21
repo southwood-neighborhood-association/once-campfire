@@ -17,6 +17,13 @@ class ApplicationSystemTestCase < ActionDispatch::SystemTestCase
       quit
     end
 
+    def driver.quit
+      super
+    ensure
+      # Capybara keeps this client, but it is bound to the stopped ChromeDriver's port.
+      options.delete(:http_client)
+    end
+
     driver
   end
 
